@@ -263,6 +263,16 @@ def reveal(b: dict = Body(...)):
     return {"ok": True}
 
 
+@app.get("/api/projects/{pid}/packaging")
+async def packaging(pid: str):
+    """The project's packaging.yml, if it has one: targets and what each build leaves out."""
+    from .stages import manifest
+    ws = store.workspace(pid)
+    if not ws.exists() or not any(ws.iterdir()):
+        raise HTTPException(404, "Workspace is empty. Run the Source stage first")
+    return await asyncio.to_thread(manifest.preview, ws)
+
+
 @app.get("/api/projects/{pid}/analysis")
 async def analysis(pid: str):
     from .stages import deps, tech

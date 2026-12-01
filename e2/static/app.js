@@ -278,6 +278,7 @@ function renderStage() {
       <div class="card"><div class="card-h"><h3>Details &amp; options</h3></div><div class="card-b">
         <div id="stage-info">${info}</div>
         <div class="row" id="stage-acts" style="margin-bottom:12px">${stageActs(r)}</div>
+        ${key === "platform" ? `<div id="packaging"></div>` : ""}
         <div id="stage-form"></div>
         <div class="row" style="margin-top:14px"><button class="btn" id="save-cfg">Save options</button><span class="hint">Applies to the next run.</span></div>
         ${key === "source" ? `<div id="changes"></div>` : ""}
@@ -301,7 +302,7 @@ function renderStage() {
   };
   $("#stage-acts").onclick = (e) => { const b = e.target.closest("[data-mode]"); if (b) stageRun(key, b.dataset.mode); };
   $("#stage-info").dataset.sig = JSON.stringify(st);
-  S.logOff = 0; S.logRid = S.rid; pollLog(); loadArts(); loadAnalysis(); loadChanges();
+  S.logOff = 0; S.logRid = S.rid; pollLog(); loadArts(); loadAnalysis(); loadChanges(); loadPackaging();
 }
 function stageActs(r) {
   if (!r) return `<span class="hint">Run the pipeline once to enable per-stage runs.</span>`;
@@ -434,6 +435,33 @@ async function loadAnalysis() {
     el.querySelectorAll("[data-cat]").forEach((b) => b.onclick = () => { el.querySelectorAll("[data-cat]").forEach((x) => x.classList.toggle("cat-sel", x === b)); show(b.dataset.cat); });
     const first = cats.find((k) => c[k]); el.querySelector(`[data-cat="${first}"]`)?.classList.add("cat-sel"); show(first);
   } catch (e) { if ($("#analysis")) $("#analysis").innerHTML = `<div class="group-h">Dependencies</div><div class="hint">${esc(e.message)}</div>`; }
+}
+
+/* ── platform page: the project's packaging.yml (what each target ships and leaves out) ── */
+const PLAT = { mac: "macOS", windows: "Windows", linux: "Linux", ios: "iOS", android: "Android" };
+async function loadPackaging() {
+  const el = $("#packaging"); if (!el || S.stage !== "platform") return;
+  const pid = S.pid;
+  let p;
+  try { p = await api(`/projects/${pid}/packaging`); } catch (e) { el.innerHTML = `<div class="group-h">Packaging manifest</div><div class="hint">${esc(e.message)}</div>`; return; }
+  if (!$("#packaging") || S.pid !== pid) return;
+  if (!p.found) { el.innerHTML = `<div class="group-h">Packaging manifest</div><div class="hint">No <span class="mono">packaging.yml</span> in the repository: every selected platform ships the whole project (minus build folders). Add one to list the targets and the files each must leave out.</div>`; return; }
+  if (p.error) { el.innerHTML = `<div class="group-h">Packaging manifest · ${esc(p.file)}</div><div class="hint err">Invalid: ${esc(p.error)}. The Target Platform stage will fail until it is fixed.</div>`; return; }
+  const pats = (a) => a.length ? a.map((x) => `<span class="ptag mono">${esc(x)}</span>`).join("") : '<span class="muted">none</span>';
+  const draw = () => {
+    const sel = readForm($("#stage-form"));
+    const declared = new Set(p.targets.map((t) => t.platform));
+    const missing = Object.keys(PLAT).filter((k) => sel[k] && !declared.has(k));
+    el.innerHTML = `<div class="group-h">Packaging manifest · ${esc(p.file)}${p.app.name ? ` · ${esc(p.app.name)}` : ""}</div>
+      <div class="hint" style="margin-bottom:6px">Read from the repository. Each selected platform builds the targets declared for it, from a copy without the excluded files; the built app is checked for excluded folders. The "Installable app" options below are not used while this file exists.</div>
+      <div style="margin-bottom:6px"><b style="font-size:12px">Left out of every target:</b> ${pats(p.exclude)}</div>
+      <table class="dep-t"><tr><th>Target</th><th>Platform</th><th>Builder → output</th><th>Shipped (top level)</th><th>Also left out</th><th>Files left out now</th></tr>
+      ${p.targets.map((t) => { const on = !!sel[t.platform]; return `<tr class="${on ? "" : "muted"}"><td><b>${esc(t.name)}</b><div style="font-size:10px">${on ? "✓ will build" : "not selected"}</div></td><td>${esc(PLAT[t.platform] || t.platform)}</td><td class="mono">${esc(t.builder)}${t.output ? " → " + esc(t.output) : ""}</td><td style="font-size:11px">${t.included.map((x) => `<span class="mono">${esc(x)}</span>`).join(", ")}</td><td>${pats(t.exclude)}</td><td class="mono" title="${esc(t.paths.join("\n"))}">${t.left_out}</td></tr>`; }).join("")}</table>
+      ${missing.length ? `<div class="hint err" style="margin-top:6px">Selected but not in ${esc(p.file)}: ${missing.map((k) => PLAT[k]).join(", ")}. These will be skipped.</div>` : ""}
+      ${p.targets.some((t) => sel[t.platform]) ? "" : `<div class="hint err" style="margin-top:6px">No declared target is selected: tick ${[...declared].map((k) => PLAT[k] || k).join(" / ")} below.</div>`}`;
+  };
+  draw();
+  $("#stage-form")?.addEventListener("change", draw);
 }
 
 /* ── source page: what was picked up and what changed ── */

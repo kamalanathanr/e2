@@ -2,11 +2,12 @@
 
 Each target ends up in runs/<n>/artifacts/<target>/. Targets this machine cannot build
 (e.g. a Windows-only toolchain on a Mac) are reported as 'unsupported' instead of failing silently."""
+import os
 import shutil
 import zipfile
 from pathlib import Path
 
-from . import build, tech
+from . import build, manifest, tech
 
 TARGETS = ["mac", "windows", "linux", "ios", "android"]
 DESKTOP = {"mac", "windows", "linux"}
@@ -25,7 +26,12 @@ async def run(ctx, key: str) -> dict:
     art: Path = ctx.artifacts
     if art.exists():
         shutil.rmtree(art)  # a resumed run rebuilds its artifacts from scratch
-    results, made = {}, 0
+    m = manifest.load(ws)
+    if m:
+        results, made = await _from_manifest(ctx, key, ws, m, want, art)
+        want = []
+    else:
+        results, made = {}, 0
     for t in want:
         out = art / t
         out.mkdir(parents=True, exist_ok=True)
@@ -287,6 +293,113 @@ async def _python_app(ctx, key, ws, t, out):
     from . import pyapp
     app = (ctx.config["platform"].get("app_name") or "").strip() or (store.project(ctx.pid) or {}).get("name") or ctx.pid.title()
     return await (pyapp.build_mac if t == "mac" else pyapp.build_windows)(ctx, key, ws, out, app)
+
+
+# ── projects with a packaging.yml ──
+async def _from_manifest(ctx, key, ws: Path, m: dict, want: list[str], art: Path) -> tuple[dict, int]:
+    """Build each target packaging.yml declares for the selected platforms, from a copy without its excluded files."""
+    ctx.log(key, f"Using {manifest.path(ws).name}: {', '.join(m['targets'])}")
+    results, made = {}, 0
+    for t in want:
+        entries = manifest.targets_for(m, t)
+        if not entries:
+            results[t] = {"status": "unsupported", "note": f"{manifest.path(ws).name} has no {t} target"}
+            ctx.log(key, f"── {t} ── not in {manifest.path(ws).name}, skipped")
+            continue
+        for name, tgt in entries:
+            out = art / name
+            out.mkdir(parents=True, exist_ok=True)
+            ctx.log(key, f"── {name} ({t}, {tgt['builder']}) ──")
+            try:
+                pats = manifest.excludes(m, tgt)
+                src, dropped = manifest.stage(ws, name, pats)
+                ctx.log(key, f"  left out {dropped} files: {', '.join(pats)}")
+                files = await BUILDERS[tgt["builder"]](ctx, key, ws, src, m, name, tgt, out)
+                if not files:
+                    raise RuntimeError("nothing was produced")
+                results[name] = {"status": "built", "artifacts": [f.name for f in files], "platform": t}
+                made += len(files)
+                for f in files:
+                    ctx.log(key, f"  → {name}/{f.name}")
+            except Unsupported as e:
+                results[name] = {"status": "unsupported", "note": str(e), "platform": t}
+                ctx.log(key, f"  unsupported: {e}")
+                shutil.rmtree(out, ignore_errors=True)
+            except Exception as e:  # noqa: BLE001
+                results[name] = {"status": "failed", "note": str(e)[:300], "platform": t}
+                ctx.log(key, f"  FAILED: {e}")
+                shutil.rmtree(out, ignore_errors=True)
+    return results, made
+
+
+def _app_name(ctx, m: dict) -> str:
+    from .. import store
+    return ((m.get("app") or {}).get("name") or (ctx.config["platform"].get("app_name") or "").strip()
+            or (store.project(ctx.pid) or {}).get("name") or ctx.pid.title())
+
+
+async def _m_pyinstaller(ctx, key, ws, src, m, name, tgt, out):
+    from . import pyapp
+    if not tgt.get("spec"):
+        raise ValueError(f"target '{name}': builder pyinstaller needs spec: <path to .spec>")
+    app = _app_name(ctx, m)
+    if tgt["platform"] == "mac":
+        return await pyapp.build_mac_spec(ctx, key, ws, src, out, app, tgt, manifest.excludes(m, tgt))
+    if tgt["platform"] == "windows":
+        if tech.WIN:
+            return await pyapp.build_windows_spec(ctx, key, ws, src, out, app, tgt, manifest.excludes(m, tgt))
+        return await pyapp.build_windows(ctx, key, ws, out, app)  # GitHub Actions; the spec reads packaging.yml there
+    raise Unsupported("PyInstaller builds desktop apps only")
+
+
+def _has_java() -> bool:
+    """macOS ships a /usr/bin/java stub even without a Java runtime; java_home says whether one is installed."""
+    import subprocess
+    if tech.HOST == "mac":
+        return subprocess.run(["/usr/libexec/java_home"], capture_output=True).returncode == 0
+    return tech.has("java")
+
+
+async def _m_gradle(ctx, key, ws, src, m, name, tgt, out):
+    d = src / tgt.get("dir", ".")
+    task = tgt.get("task", "assembleRelease")
+    env = None
+    studio = Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home")
+    if not os.environ.get("JAVA_HOME") and not _has_java() and studio.is_dir():
+        env = {"JAVA_HOME": str(studio)}  # no Java on PATH: use the one bundled with Android Studio
+        ctx.log(key, f"  JAVA_HOME={studio}")
+    await ctx.sh(key, tech.gradle(d), "--no-daemon", task, cwd=d, env=env)
+    apks = sorted(d.glob("**/build/outputs/apk/**/*.apk"))
+    if not apks:
+        raise RuntimeError(f"gradle {task} produced no .apk")
+    return [Path(shutil.copy2(a, out / f"{_name(ctx)}-{name}-{a.name}")) for a in apks]
+
+
+async def _m_xcode(ctx, key, ws, src, m, name, tgt, out):
+    if tech.HOST != "mac":
+        raise Unsupported("Xcode builds need a Mac")
+    d = src / tgt.get("dir", ".")
+    if (tgt.get("project") or "").endswith(".yml"):
+        if not tech.has("xcodegen"):
+            raise RuntimeError("install XcodeGen to generate the project: brew install xcodegen")
+        await ctx.sh(key, "xcodegen", "generate", "--spec", tgt["project"], cwd=d)
+    proj = next(iter(d.glob("*.xcworkspace")), None) or next(iter(d.glob("*.xcodeproj")), None)
+    if not proj:
+        raise RuntimeError(f"no Xcode project in {tgt.get('dir', '.')}")
+    flag = "-workspace" if proj.suffix == ".xcworkspace" else "-project"
+    scheme = tgt.get("scheme") or proj.stem
+    ios = tgt["platform"] == "ios"
+    await ctx.sh(key, "xcodebuild", flag, proj.name, "-scheme", scheme, "-configuration", "Release",
+                 *(["-sdk", "iphoneos"] if ios else []), "-derivedDataPath", ".e2build",
+                 f"MARKETING_VERSION={ctx.run['version']}", f"CURRENT_PROJECT_VERSION={ctx.run['number']}",
+                 "CODE_SIGNING_ALLOWED=NO", "build", cwd=d)
+    apps = list((d / ".e2build/Build/Products" / ("Release-iphoneos" if ios else "Release")).glob("*.app"))
+    if ios:
+        return [_ipa(a, out / f"{_name(ctx)}-{name}-unsigned.ipa") for a in apps]
+    return [_zip(a, out / f"{_name(ctx)}-{name}.zip") for a in apps]
+
+
+BUILDERS = {"pyinstaller": _m_pyinstaller, "gradle": _m_gradle, "xcode": _m_xcode}
 
 
 PACKAGERS = {"go": _go, "rust": _rust, "dotnet": _dotnet, "flutter": _flutter, "xcode": _xcode, "gradle": _gradle}

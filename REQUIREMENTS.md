@@ -19,6 +19,14 @@ Test checks report passed / failed / skipped / warning. License review only *war
 Security fails on real secrets or audit failures. Reports go in `runs/<n>/reports/`.
 Publish credentials come from environment variables (see `e2/stages/publish.py`), never project files.
 
+## Packaging manifest (packaging.yml)
+A project can describe what it ships in `packaging.yml` (or `.yaml`) at its root: a shared `exclude` list and one
+entry per target (`platform`: mac/windows/android/ios, `builder`: pyinstaller/gradle/xcode, plus the builder's
+settings and its own `exclude`). When it exists, **Target Platform** builds only the declared targets of the
+selected platforms. Each target is built in `.e2build/targets/<name>/`, a copy of the workspace without its
+excluded files, and desktop apps are checked for excluded folders before packaging. Without the file, E2 works as
+before. See `e2/stages/manifest.py`.
+
 ## Running and re-running
 - **Run pipeline** (first run) → afterwards **Re-build**: a new run from stage 1 with a version bump.
 - **Continue build**: carries on the selected run from the stage where it stopped.

@@ -192,3 +192,4 @@ tr.sel td { background: var(--accent-soft); } tr.clk { cursor: pointer; }
 /* running buttons keep readable text on the panel-coloured fill (a plain .btn has white text) */
 .chip.s-running, .stage.s-running, .tab.s-running, .btn.s-running { color: var(--text) !important; }
 .btn.s-running:not(.ghost) { font-weight: 700; }
+.hint.err { color: var(--crit); }
