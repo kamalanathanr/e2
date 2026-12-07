@@ -193,3 +193,5 @@ tr.sel td { background: var(--accent-soft); } tr.clk { cursor: pointer; }
 .chip.s-running, .stage.s-running, .tab.s-running, .btn.s-running { color: var(--text) !important; }
 .btn.s-running:not(.ghost) { font-weight: 700; }
 .hint.err { color: var(--crit); }
+.icon-btn { padding: 4px 7px; line-height: 0; }
+.icon-btn.copied { color: var(--accent); border-color: var(--accent); }

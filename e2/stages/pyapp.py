@@ -288,7 +288,23 @@ async def _pyinstaller_setup(ctx, key, ws: Path, *extra: str) -> dict:
         await ctx.sh(key, "uv", "pip", "install", "-q", "pyinstaller", *extra, cwd=ws, env=env)
     else:
         await ctx.sh(key, "python", "-m", "pip", "install", "-q", "pyinstaller", *extra, cwd=ws, env=env)
+    if "build" in dependency_groups(ws):  # the project's own packaging tools (e.g. a compiler its spec calls)
+        ctx.log(key, "  installing the project's 'build' dependency group")
+        if tech.py_mode(ws) == "uv":
+            await ctx.sh(key, "uv", "sync", "--inexact", "--group", "build", cwd=ws, env=env)
+        else:
+            await ctx.sh(key, "python", "-m", "pip", "install", "-q", "--upgrade", "pip", cwd=ws, env=env)
+            await ctx.sh(key, "python", "-m", "pip", "install", "-q", "--group", "build", cwd=ws, env=env)
     return env
+
+
+def dependency_groups(ws: Path) -> dict:
+    """[dependency-groups] from pyproject.toml (PEP 735)."""
+    import tomllib
+    try:
+        return tomllib.loads((ws / "pyproject.toml").read_text(encoding="utf-8")).get("dependency-groups") or {}
+    except (OSError, ValueError):
+        return {}
 
 
 # ── Windows, built on this Windows machine ──

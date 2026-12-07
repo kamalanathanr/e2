@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import runner, store
@@ -34,7 +34,11 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 @app.get("/")
 def index():
-    return FileResponse(HERE / "static" / "index.html", headers={"Cache-Control": "no-cache"})
+    # stamp app.js / app.css with their modification time so a browser never keeps running an old copy
+    html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+    for f in ("app.js", "app.css"):
+        html = html.replace(f"/static/{f}\"", f"/static/{f}?v={int((HERE / 'static' / f).stat().st_mtime)}\"")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 def _project(pid: str) -> dict:

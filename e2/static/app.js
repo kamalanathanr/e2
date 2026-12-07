@@ -1,3 +1,5 @@
+const LOG_COPY_LINES = 100;
+const CLIP_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>`;
 /* E2 dashboard: overview strip, project tabs, vertical stage panes, full-screen stage detail. */
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -287,7 +289,7 @@ function renderStage() {
           <button class="btn ghost sm" id="win-builder">Install Windows builder</button>` : ""}
         ${key === "build" ? `<div id="analysis"><div class="group-h">Dependencies</div><div class="hint">Scanning…</div></div>` : ""}
       </div></div>
-      <div class="card"><div class="card-h"><h3>Log${r ? ` · run #${r.number}` : ""}</h3><label class="row muted" style="font-size:12px"><input type="checkbox" id="follow" checked> follow</label></div><pre class="log" id="log">${r ? "" : "No run selected."}</pre></div>
+      <div class="card"><div class="card-h"><h3>Log${r ? ` · run #${r.number}` : ""}</h3><div class="row" style="gap:8px"><button class="btn ghost sm icon-btn" data-copy-log="#log" title="Copy the last ${LOG_COPY_LINES} lines">${CLIP_ICON}</button><label class="row muted" style="font-size:12px"><input type="checkbox" id="follow" checked> follow</label></div></div><pre class="log" id="log">${r ? "" : "No run selected."}</pre></div>
     </div>`;
   const draw = (c) => { $("#stage-form").innerHTML = formHTML(key, c, "o"); wireForm($("#stage-form"), key, c, draw); };
   draw(cfg);
@@ -516,3 +518,21 @@ function followRun() {
   if (S.stage && last && S.stage !== last) { S.stage = last; S.logOff = 0; S.logRid = null; $("#overlay").dataset.stage = ""; }
   toast(`Run #${r.number} ${r.status}: ${line}`, r.status !== "success");
 }
+
+/* ── copy a log (last LOG_COPY_LINES lines) to the clipboard: any button with data-copy-log="<selector of the log>" ── */
+async function copyText(s) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(s);
+  const ta = document.createElement("textarea");  // plain http over the LAN: no Clipboard API there
+  ta.value = s; ta.style.cssText = "position:fixed;top:-1000px;opacity:0"; document.body.appendChild(ta); ta.select();
+  try { if (!document.execCommand("copy")) throw new Error("Copy was blocked by the browser"); } finally { ta.remove(); }
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-copy-log]"); if (!b) return;
+  e.preventDefault();
+  const lines = ($(b.dataset.copyLog)?.innerText || "").replace(/\n+$/, "").split("\n");
+  if (!lines.join("").trim()) return toast("The log is empty", true);
+  const part = lines.slice(-LOG_COPY_LINES);
+  const head = lines.length > part.length ? `[last ${part.length} of ${lines.length} lines]\n` : "";
+  try { await copyText(head + part.join("\n")); toast(`Copied ${part.length} log line${part.length === 1 ? "" : "s"}`); b.classList.add("copied"); setTimeout(() => b.classList.remove("copied"), 1200); }
+  catch (err) { toast(err.message, true); }
+});
