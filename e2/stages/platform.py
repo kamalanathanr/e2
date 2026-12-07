@@ -1,4 +1,6 @@
-"""Stage 3 - Target Platform: produce an artifact per selected target (desktop and mobile).
+"""Stage 3 - Target Platform: produce an artifact per selected target (desktop, mobile and TV).
+
+TV targets reuse the mobile code: Android TV builds the Android project, Apple TV builds the Xcode project for tvOS.
 
 Each target ends up in runs/<n>/artifacts/<target>/. Targets this machine cannot build
 (e.g. a Windows-only toolchain on a Mac) are reported as 'unsupported' instead of failing silently."""
@@ -9,8 +11,18 @@ from pathlib import Path
 
 from . import build, manifest, tech
 
-TARGETS = ["mac", "windows", "linux", "ios", "android"]
+TARGETS = ["mac", "windows", "linux", "ios", "android", "tv_android", "tv_ios"]
 DESKTOP = {"mac", "windows", "linux"}
+TV = {"tv_android": "android", "tv_ios": "ios"}  # TV target -> the mobile platform whose code it builds from
+
+
+def leanback_check(ctx, key, d: Path) -> None:
+    """Android TV needs the leanback feature in the manifest, or the Play Store will not offer the app on TVs."""
+    for f in d.glob("**/src/main/AndroidManifest.xml"):
+        if "android.software.leanback" in f.read_text(errors="ignore"):
+            return
+    ctx.log(key, "  warning: no android.software.leanback <uses-feature> in AndroidManifest.xml; "
+                 "the APK installs on Android TV, but Google Play will not list it for TVs")
 
 
 class Unsupported(Exception):
@@ -40,7 +52,12 @@ async def run(ctx, key: str) -> dict:
             fn = PACKAGERS.get(tool, _portable)
             if tool == "python" and ctx.config["platform"].get("installer") and t in ("mac", "windows"):
                 fn = _python_app
-            files = await fn(ctx, key, ws, t, out)
+            if t == "tv_ios" and tool != "xcode":
+                raise Unsupported("Apple TV (tvOS) builds need an Xcode project with a tvOS target")
+            files = await fn(ctx, key, ws, "android" if t == "tv_android" else t, out)
+            if t == "tv_android":
+                leanback_check(ctx, key, ws)
+                files = [f.rename(f.with_name(f.name.replace(f"{_name(ctx)}-", f"{_name(ctx)}-tv-", 1))) for f in files]
             if not files:
                 raise RuntimeError("nothing was produced")
             results[t] = {"status": "built", "artifacts": [f.name for f in files]}
@@ -252,8 +269,8 @@ async def _flutter(ctx, key, ws, t, out):
 
 
 async def _xcode(ctx, key, ws, t, out):
-    if t not in ("mac", "ios"):
-        raise Unsupported("Xcode builds only macOS and iOS apps")
+    if t not in ("mac", "ios", "tv_ios"):
+        raise Unsupported("Xcode builds only macOS, iOS and tvOS apps")
     proj = next(iter(ws.glob("*.xcworkspace")), None) or next(iter(ws.glob("*.xcodeproj")), None)
     flag = "-workspace" if proj.suffix == ".xcworkspace" else "-project"
     import json
@@ -261,14 +278,14 @@ async def _xcode(ctx, key, ws, t, out):
     schemes = (info.get("workspace") or info.get("project") or {}).get("schemes") or []
     if not schemes:
         raise RuntimeError("no Xcode scheme found")
-    sdk = ["-sdk", "iphoneos"] if t == "ios" else []
+    sdk = {"ios": ["-sdk", "iphoneos"], "tv_ios": ["-sdk", "appletvos"]}.get(t, [])
     await ctx.sh(key, "xcodebuild", flag, proj.name, "-scheme", schemes[0], "-configuration", "Release", *sdk,
                  "-derivedDataPath", ".e2build", f"MARKETING_VERSION={ctx.run['version']}",
                  f"CURRENT_PROJECT_VERSION={ctx.run['number']}", "CODE_SIGNING_ALLOWED=NO", "build", cwd=ws)
-    prod = ws / ".e2build/Build/Products" / ("Release-iphoneos" if t == "ios" else "Release")
+    prod = ws / ".e2build/Build/Products" / {"ios": "Release-iphoneos", "tv_ios": "Release-appletvos"}.get(t, "Release")
     apps = list(prod.glob("*.app"))
-    if t == "ios":
-        return [_ipa(a, out / f"{_name(ctx)}-ios.ipa") for a in apps]
+    if t in ("ios", "tv_ios"):
+        return [_ipa(a, out / f"{_name(ctx)}-{'tvos' if t == 'tv_ios' else 'ios'}.ipa") for a in apps]
     return [_zip(a, out / f"{_name(ctx)}-macos.zip") for a in apps]
 
 
@@ -369,6 +386,8 @@ async def _m_gradle(ctx, key, ws, src, m, name, tgt, out):
         env = {"JAVA_HOME": str(studio)}  # no Java on PATH: use the one bundled with Android Studio
         ctx.log(key, f"  JAVA_HOME={studio}")
     await ctx.sh(key, tech.gradle(d), "--no-daemon", task, cwd=d, env=env)
+    if tgt["platform"] == "tv_android":
+        leanback_check(ctx, key, d)
     apks = sorted(d.glob("**/build/outputs/apk/**/*.apk"))
     if not apks:
         raise RuntimeError(f"gradle {task} produced no .apk")
@@ -388,12 +407,13 @@ async def _m_xcode(ctx, key, ws, src, m, name, tgt, out):
         raise RuntimeError(f"no Xcode project in {tgt.get('dir', '.')}")
     flag = "-workspace" if proj.suffix == ".xcworkspace" else "-project"
     scheme = tgt.get("scheme") or proj.stem
-    ios = tgt["platform"] == "ios"
+    sdk = {"ios": "iphoneos", "tv_ios": "appletvos"}.get(tgt["platform"])
+    ios = sdk is not None
     await ctx.sh(key, "xcodebuild", flag, proj.name, "-scheme", scheme, "-configuration", "Release",
-                 *(["-sdk", "iphoneos"] if ios else []), "-derivedDataPath", ".e2build",
+                 *(["-sdk", sdk] if sdk else []), "-derivedDataPath", ".e2build",
                  f"MARKETING_VERSION={ctx.run['version']}", f"CURRENT_PROJECT_VERSION={ctx.run['number']}",
                  "CODE_SIGNING_ALLOWED=NO", "build", cwd=d)
-    apps = list((d / ".e2build/Build/Products" / ("Release-iphoneos" if ios else "Release")).glob("*.app"))
+    apps = list((d / ".e2build/Build/Products" / (f"Release-{sdk}" if sdk else "Release")).glob("*.app"))
     if ios:
         return [_ipa(a, out / f"{_name(ctx)}-{name}-unsigned.ipa") for a in apps]
     return [_zip(a, out / f"{_name(ctx)}-{name}.zip") for a in apps]

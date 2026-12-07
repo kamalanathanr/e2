@@ -8,7 +8,7 @@ Start: `./run.sh` → http://localhost:8700 (uses the next free port if 8700 is 
 |---|-------|--------|
 | 1 | **Source**: clone/pull a Git branch (optionally pinned to a commit/tag) or copy a local folder; detect technology | ✅ |
 | 2 | **Build & Dependencies**: build with the detected/selected tool (Maven, Gradle, npm, Python, Go, .NET, Rust, Flutter, Xcode, custom) and download dependencies | ✅ |
-| 3 | **Target Platform**: Desktop: macOS, Windows, Linux · Mobile: iOS, Android | ✅ |
+| 3 | **Target Platform**: Desktop: macOS, Windows, Linux · Mobile: iOS, Android · TV: Android TV, Apple TV (built from the Android / Xcode code) | ✅ |
 | 4 | **Test** (optional checkboxes): unit, integration, regression, in Docker, security review, license/patent/copied-code review | ✅ |
 | 5 | **Verify Artifact**: checksum, code signing, smoke test | ✅ |
 | 6 | **Publish**: local folder, Artifactory/Nexus, GitHub Releases, Docker registry, App Store Connect/TestFlight, Google Play, Microsoft Store | ✅ |

@@ -43,6 +43,9 @@ const SCHEMA = {
     { group: "Mobile" },
     { k: "ios", label: "iOS", type: "check", sub: ".ipa → TestFlight / App Store" },
     { k: "android", label: "Android", type: "check", sub: ".apk / .aab → Play Store" },
+    { group: "TV" },
+    { k: "tv_android", label: "Android TV", type: "check", sub: "built from the Android code · .apk / .aab → Play Store" },
+    { k: "tv_ios", label: "Apple TV (tvOS)", type: "check", sub: "built from the Xcode project with the tvOS SDK · .ipa → App Store" },
     { group: "Installable app (Python projects)" },
     { k: "installer", label: "Build an installable app", type: "check", sub: "Bundles Python + all dependencies. macOS: .app in a .dmg (built here). Windows: .exe in a .zip (built on GitHub Actions)" },
     { k: "app_name", in: "installer", label: "App name", type: "text", ph: "defaults to the project name" },
@@ -440,7 +443,7 @@ async function loadAnalysis() {
 }
 
 /* ── platform page: the project's packaging.yml (what each target ships and leaves out) ── */
-const PLAT = { mac: "macOS", windows: "Windows", linux: "Linux", ios: "iOS", android: "Android" };
+const PLAT = { mac: "macOS", windows: "Windows", linux: "Linux", ios: "iOS", android: "Android", tv_android: "Android TV", tv_ios: "Apple TV" };
 async function loadPackaging() {
   const el = $("#packaging"); if (!el || S.stage !== "platform") return;
   const pid = S.pid;
@@ -453,14 +456,16 @@ async function loadPackaging() {
   const draw = () => {
     const sel = readForm($("#stage-form"));
     const declared = new Set(p.targets.map((t) => t.platform));
+    if (declared.has("android")) declared.add("tv_android");  // TV falls back to the mobile targets
+    if (p.targets.some((t) => t.platform === "ios" && t.builder === "xcode")) declared.add("tv_ios");
     const missing = Object.keys(PLAT).filter((k) => sel[k] && !declared.has(k));
     el.innerHTML = `<div class="group-h">Packaging manifest · ${esc(p.file)}${p.app.name ? ` · ${esc(p.app.name)}` : ""}</div>
       <div class="hint" style="margin-bottom:6px">Read from the repository. Each selected platform builds the targets declared for it, from a copy without the excluded files; the built app is checked for excluded folders. The "Installable app" options below are not used while this file exists.</div>
       <div style="margin-bottom:6px"><b style="font-size:12px">Left out of every target:</b> ${pats(p.exclude)}</div>
       <table class="dep-t"><tr><th>Target</th><th>Platform</th><th>Builder → output</th><th>Shipped (top level)</th><th>Also left out</th><th>Files left out now</th></tr>
-      ${p.targets.map((t) => { const on = !!sel[t.platform]; return `<tr class="${on ? "" : "muted"}"><td><b>${esc(t.name)}</b><div style="font-size:10px">${on ? "✓ will build" : "not selected"}</div></td><td>${esc(PLAT[t.platform] || t.platform)}</td><td class="mono">${esc(t.builder)}${t.output ? " → " + esc(t.output) : ""}</td><td style="font-size:11px">${t.included.map((x) => `<span class="mono">${esc(x)}</span>`).join(", ")}</td><td>${pats(t.exclude)}</td><td class="mono" title="${esc(t.paths.join("\n"))}">${t.left_out}</td></tr>`; }).join("")}</table>
+      ${p.targets.map((t) => { const on = !!sel[t.platform] || (t.platform === "android" && !!sel.tv_android && !p.targets.some((x) => x.platform === "tv_android")) || (t.platform === "ios" && t.builder === "xcode" && !!sel.tv_ios && !p.targets.some((x) => x.platform === "tv_ios")); return `<tr class="${on ? "" : "muted"}"><td><b>${esc(t.name)}</b><div style="font-size:10px">${on ? "✓ will build" : "not selected"}</div></td><td>${esc(PLAT[t.platform] || t.platform)}</td><td class="mono">${esc(t.builder)}${t.output ? " → " + esc(t.output) : ""}</td><td style="font-size:11px">${t.included.map((x) => `<span class="mono">${esc(x)}</span>`).join(", ")}</td><td>${pats(t.exclude)}</td><td class="mono" title="${esc(t.paths.join("\n"))}">${t.left_out}</td></tr>`; }).join("")}</table>
       ${missing.length ? `<div class="hint err" style="margin-top:6px">Selected but not in ${esc(p.file)}: ${missing.map((k) => PLAT[k]).join(", ")}. These will be skipped.</div>` : ""}
-      ${p.targets.some((t) => sel[t.platform]) ? "" : `<div class="hint err" style="margin-top:6px">No declared target is selected: tick ${[...declared].map((k) => PLAT[k] || k).join(" / ")} below.</div>`}`;
+      ${[...declared].some((k) => sel[k]) ? "" : `<div class="hint err" style="margin-top:6px">No declared target is selected: tick ${[...declared].map((k) => PLAT[k] || k).join(" / ")} below.</div>`}`;
   };
   draw();
   $("#stage-form")?.addEventListener("change", draw);

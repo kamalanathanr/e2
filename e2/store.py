@@ -35,6 +35,7 @@ DEFAULT_CONFIG = {
                "trigger": "manual", "poll_seconds": 60},
     "build": {"technology": "auto", "command": ""},
     "platform": {"mac": True, "windows": False, "linux": False, "ios": False, "android": False,
+                 "tv_android": False, "tv_ios": False,
                  "readme": True, "readme_path": "README.md", "release_notes": True, "release_notes_path": "RELEASE_NOTES.md",
                  "icon": False, "icon_path": "icon.png",
                  "installer": False, "app_name": "", "app_url": "", "app_env": ""},

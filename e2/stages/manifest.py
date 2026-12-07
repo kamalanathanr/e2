@@ -10,6 +10,9 @@ excluded files, with the builder and settings the target names. Without one, E2 
       windows: {platform: windows, builder: pyinstaller, spec: packaging/app.spec, installer: packaging/win.iss}
       tv:      {platform: android, builder: gradle, dir: android, task: assembleRelease}
       ios:     {platform: ios, builder: xcode, dir: ios, project: project.yml, scheme: App}
+
+TV platforms are tv_android and tv_ios. When the manifest declares none for a selected TV platform, the
+android (or ios) targets are built for it instead, from the same code (ios ones with the tvOS SDK).
 """
 import os
 import shutil
@@ -19,7 +22,8 @@ from pathlib import Path
 import yaml
 
 NAMES = ("packaging.yml", "packaging.yaml")
-PLATFORMS = {"mac", "windows", "linux", "ios", "android"}
+PLATFORMS = {"mac", "windows", "linux", "ios", "android", "tv_android", "tv_ios"}
+TV = {"tv_android": "android", "tv_ios": "ios"}
 BUILDERS = {"pyinstaller", "gradle", "xcode"}
 KEEP = {".git", ".venv", ".e2venv", ".e2build"}  # never copied into a target's build folder
 
@@ -46,7 +50,11 @@ def load(ws: Path) -> dict | None:
 
 
 def targets_for(m: dict, platform: str) -> list[tuple[str, dict]]:
-    return [(n, t) for n, t in m["targets"].items() if t["platform"] == platform]
+    own = [(n, t) for n, t in m["targets"].items() if t["platform"] == platform]
+    if own or platform not in TV:
+        return own
+    return [(f"{n}-tv", {**t, "platform": platform}) for n, t in m["targets"].items()
+            if t["platform"] == TV[platform] and (platform != "tv_ios" or t["builder"] == "xcode")]
 
 
 def excludes(m: dict, target: dict) -> list[str]:
