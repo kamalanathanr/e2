@@ -290,7 +290,7 @@ async def _xcode(ctx, key, ws, t, out):
 
 
 async def _android_gradle(ctx, key, ws, t, out):
-    await ctx.sh(key, tech.gradle(ws), "--no-daemon", "assembleRelease", cwd=ws)
+    await ctx.sh(key, tech.gradle(ws), "--no-daemon", "assembleRelease", cwd=ws, env=android_env(ctx, key))
     files = []
     for apk in ws.glob("**/build/outputs/apk/release/*.apk"):
         files.append(Path(shutil.copy2(apk, out / f"{_name(ctx)}-{apk.name}")))
@@ -369,6 +369,23 @@ async def _m_pyinstaller(ctx, key, ws, src, m, name, tgt, out):
     raise Unsupported("PyInstaller builds desktop apps only")
 
 
+def android_env(ctx, key) -> dict:
+    """Java and the Android SDK for Gradle: when not set, use Android Studio's bundled Java and the SDK in its default place."""
+    env = {}
+    studio = Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home")
+    if not os.environ.get("JAVA_HOME") and not _has_java() and studio.is_dir():
+        env["JAVA_HOME"] = str(studio)  # no Java on PATH: use the one bundled with Android Studio
+    if not (os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")):
+        home = Path.home()
+        sdk = next((d for d in (home / "Library/Android/sdk", Path(os.environ.get("LOCALAPPDATA", home)) / "Android/Sdk",
+                                home / "Android/Sdk") if d.is_dir()), None)
+        if sdk:
+            env["ANDROID_HOME"] = str(sdk)
+    for k, v in env.items():
+        ctx.log(key, f"  {k}={v}")
+    return env
+
+
 def _has_java() -> bool:
     """macOS ships a /usr/bin/java stub even without a Java runtime; java_home says whether one is installed."""
     import subprocess
@@ -380,12 +397,7 @@ def _has_java() -> bool:
 async def _m_gradle(ctx, key, ws, src, m, name, tgt, out):
     d = src / tgt.get("dir", ".")
     task = tgt.get("task", "assembleRelease")
-    env = None
-    studio = Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home")
-    if not os.environ.get("JAVA_HOME") and not _has_java() and studio.is_dir():
-        env = {"JAVA_HOME": str(studio)}  # no Java on PATH: use the one bundled with Android Studio
-        ctx.log(key, f"  JAVA_HOME={studio}")
-    await ctx.sh(key, tech.gradle(d), "--no-daemon", task, cwd=d, env=env)
+    await ctx.sh(key, tech.gradle(d), "--no-daemon", task, cwd=d, env=android_env(ctx, key))
     if tgt["platform"] == "tv_android":
         leanback_check(ctx, key, d)
     apks = sorted(d.glob("**/build/outputs/apk/**/*.apk"))
