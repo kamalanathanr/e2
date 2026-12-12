@@ -35,6 +35,29 @@ class Unsupported(Exception):
     pass
 
 
+class Partial(Exception):
+    """Some of a target's builds worked (e.g. Apple silicon) and others failed (e.g. Intel): keep what was built."""
+    def __init__(self, msg: str, files: list[Path]):
+        super().__init__(msg)
+        self.files = files
+
+
+async def per_chip(ctx, key, build) -> list[Path]:
+    """Run build(arch) for each ticked Mac chip; one chip failing does not throw away the others."""
+    files, errors = [], []
+    for a in mac_archs(ctx.config["platform"]):
+        try:
+            files += await build(a)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{MAC_ARCHS[a]}: {e}")
+            ctx.log(key, f"  {MAC_ARCHS[a]} FAILED: {e}")
+    if errors:
+        if files:
+            raise Partial("; ".join(errors), files)
+        raise RuntimeError("; ".join(errors))
+    return files
+
+
 async def run(ctx, key: str) -> dict:
     ws: Path = ctx.workspace
     want = [t for t in TARGETS if ctx.config["platform"].get(t)]
@@ -70,6 +93,10 @@ async def run(ctx, key: str) -> dict:
             made += len(files)
             for f in files:
                 ctx.log(key, f"  → {t}/{f.name}")
+        except Partial as e:
+            results[t] = {"status": "failed", "note": str(e)[:300], "artifacts": [f.name for f in e.files]}
+            made += len(e.files)
+            ctx.log(key, f"  FAILED (kept {', '.join(f.name for f in e.files)}): {e}")
         except Unsupported as e:
             results[t] = {"status": "unsupported", "note": str(e)}
             ctx.log(key, f"  unsupported: {e}")
@@ -337,10 +364,7 @@ async def _python_app(ctx, key, ws, t, out):
     from . import pyapp
     app = (ctx.config["platform"].get("app_name") or "").strip() or (store.project(ctx.pid) or {}).get("name") or ctx.pid.title()
     if t == "mac":
-        files = []
-        for a in mac_archs(ctx.config["platform"]):
-            files += await pyapp.build_mac(ctx, key, ws, out, app, a)
-        return files
+        return await per_chip(ctx, key, lambda a: pyapp.build_mac(ctx, key, ws, out, app, a))
     return await pyapp.build_windows(ctx, key, ws, out, app)
 
 
@@ -370,6 +394,10 @@ async def _from_manifest(ctx, key, ws: Path, m: dict, want: list[str], art: Path
                 made += len(files)
                 for f in files:
                     ctx.log(key, f"  → {name}/{f.name}")
+            except Partial as e:
+                results[name] = {"status": "failed", "note": str(e)[:300], "artifacts": [f.name for f in e.files], "platform": t}
+                made += len(e.files)
+                ctx.log(key, f"  FAILED (kept {', '.join(f.name for f in e.files)}): {e}")
             except Unsupported as e:
                 results[name] = {"status": "unsupported", "note": str(e), "platform": t}
                 ctx.log(key, f"  unsupported: {e}")
@@ -393,10 +421,7 @@ async def _m_pyinstaller(ctx, key, ws, src, m, name, tgt, out):
         raise ValueError(f"target '{name}': builder pyinstaller needs spec: <path to .spec>")
     app = _app_name(ctx, m)
     if tgt["platform"] == "mac":
-        files = []
-        for a in mac_archs(ctx.config["platform"]):
-            files += await pyapp.build_mac_spec(ctx, key, ws, src, out, app, tgt, manifest.excludes(m, tgt), a)
-        return files
+        return await per_chip(ctx, key, lambda a: pyapp.build_mac_spec(ctx, key, ws, src, out, app, tgt, manifest.excludes(m, tgt), a))
     if tgt["platform"] == "windows":
         if tech.WIN:
             return await pyapp.build_windows_spec(ctx, key, ws, src, out, app, tgt, manifest.excludes(m, tgt))

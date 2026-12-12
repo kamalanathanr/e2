@@ -177,7 +177,14 @@ async def _mac_env(ctx, key, ws: Path, arch: str, *extra: str) -> tuple[dict, li
         reqs = ["-r", ws / "requirements.txt"]
     if not reqs and ((ws / "pyproject.toml").exists() or (ws / "setup.py").exists()):
         reqs = ["."]
-    await ctx.sh(key, "uv", "pip", "install", "-q", "--python", py, *reqs, "pyinstaller", *extra, cwd=ws)
+    log = await ctx.sh(key, "uv", "pip", "install", "-q", "--python", py, *reqs, "pyinstaller", *extra, cwd=ws, check=False)
+    if ctx.last_rc != 0:
+        import re as _re
+        bad = sorted(set(_re.findall(r"Because ([A-Za-z0-9_.\-]+)[=<>~!]=?\S* has no wheels with a matching platform tag", log)))
+        if bad:
+            raise RuntimeError(f"no Intel Mac (x86_64) build of {', '.join(bad)} at the version the project requires. "
+                               "Lower that requirement to a version that still ships Intel Mac wheels, or untick Intel")
+        raise RuntimeError("installing the dependencies for Intel failed (see the log above)")
     env = {"VIRTUAL_ENV": str(venv), "PATH": f"{venv / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}", "E2_MAC_ARCH": arch}
     return env, ["arch", "-x86_64", str(py)]
 
