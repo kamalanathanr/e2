@@ -4,6 +4,13 @@ from pathlib import Path
 from . import tech
 
 
+class Blocked(RuntimeError):
+    """The build worked, but a selected target cannot be packaged: stop here and let the person drop it."""
+    def __init__(self, msg: str, detail: dict):
+        super().__init__(msg)
+        self.detail = detail
+
+
 async def run(ctx, key: str) -> dict:
     ws: Path = ctx.workspace
     cfg = ctx.config["build"]
@@ -26,8 +33,30 @@ async def run(ctx, key: str) -> dict:
         ctx.log(key, f"output: {o.relative_to(ws)}")
     if not outputs:
         ctx.log(key, "No packaged outputs found (fine for Go / Flutter / Xcode: binaries are made per platform).")
+    if tool == "python":
+        check_targets(ctx, key, ws)
     return {"summary": f"{tool or 'custom'} · {len(outputs)} output(s)",
             "detail": {"tool": tool or "custom", "outputs": [str(o.relative_to(ws)) for o in outputs]}}
+
+
+def check_targets(ctx, key, ws: Path) -> None:
+    """Before any packaging: does every selected target have a build of each native library?"""
+    from .deps import target_gaps
+    gaps = target_gaps(ws, ctx.config["platform"])
+    for g in gaps:
+        if g["source_only"]:
+            ctx.log(key, f"WARNING {g['target']}: no ready-made build of {', '.join(g['source_only'])}; "
+                         "they will be compiled from source, which needs their compilers and may fail")
+    blocked = [g for g in gaps if g["blocking"]]
+    if blocked:
+        for g in blocked:
+            ctx.log(key, f"INCOMPATIBLE {g['target']}: no build exists of {', '.join(g['blocking'])}")
+        raise Blocked("Cannot be packaged for " + "; ".join(f"{g['target']} ({', '.join(g['blocking'])} has no build for it)" for g in blocked)
+                      + ". Continue without " + " / ".join(g["target"] for g in blocked) + ", or change the requirement",
+                      {"blocked": blocked})
+    if gaps or ctx.config["platform"].get("mac"):
+        ctx.log(key, "Target check: every selected target has a build of each native library" if not gaps else
+                "Target check: no blocking gaps")
 
 
 async def _maven(ctx, key, ws):

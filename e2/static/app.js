@@ -286,7 +286,7 @@ function renderStage() {
       <div class="card"><div class="card-h"><h3>Details &amp; options</h3></div><div class="card-b">
         <div id="stage-info">${info}</div>
         <div class="row" id="stage-acts" style="margin-bottom:12px">${stageActs(r)}</div>
-        ${key === "platform" ? `<div id="packaging"></div>` : ""}
+        ${key === "platform" ? `<div id="compat"></div><div id="packaging"></div>` : ""}
         <div id="stage-form"></div>
         <div class="row" style="margin-top:14px"><button class="btn" id="save-cfg">Save options</button><span class="hint">Applies to the next run.</span></div>
         ${key === "source" ? `<div id="changes"></div>` : ""}
@@ -308,14 +308,44 @@ function renderStage() {
     if (!confirm(`This commits and pushes .github/workflows/e2-windows.yml to ${S.data.project.config.source.url} (${S.data.project.config.source.branch}). Continue?`)) return;
     try { const j = await api(`/projects/${S.pid}/windows-builder`, { method: "POST" }); toast(j.message); } catch (e) { toast(e.message, true); }
   };
-  $("#stage-acts").onclick = (e) => { const b = e.target.closest("[data-mode]"); if (b) stageRun(key, b.dataset.mode); };
+  $("#stage-acts").onclick = async (e) => {
+    const d = e.target.closest("[data-drop]");
+    if (d) {
+      try { await api(`/projects/${S.pid}/runs/${S.rid}/drop-targets`, { method: "POST", body: { keys: d.dataset.drop.split(",") } }); toast("Unticked in Target Platform; continuing the run"); await loadProject(); refresh(); } catch (err) { toast(err.message, true); }
+      return;
+    }
+    const b = e.target.closest("[data-mode]"); if (b) stageRun(key, b.dataset.mode);
+  };
   $("#stage-info").dataset.sig = JSON.stringify(st);
-  S.logOff = 0; S.logRid = S.rid; pollLog(); loadArts(); loadAnalysis(); loadChanges(); loadPackaging();
+  S.logOff = 0; S.logRid = S.rid; pollLog(); loadArts(); loadAnalysis(); loadChanges(); loadPackaging(); loadCompat();
+}
+
+/* ── platform page: selected targets that a native library has no build for ── */
+async function loadCompat() {
+  const el = $("#compat"); if (!el || S.stage !== "platform") return;
+  let gaps;
+  try { gaps = (await api(`/projects/${S.pid}/compat`)).gaps; } catch (e) { return; }
+  const draw = () => {
+    if (!$("#compat")) return;
+    const sel = readForm($("#stage-form"));
+    const on = (k) => k.startsWith("mac_") ? sel.mac && sel[k] : sel[k];
+    const hit = gaps.filter((g) => on(g.key));
+    el.innerHTML = hit.map((g) => g.blocking.length
+      ? `<div class="blocked-box"><b>${esc(g.target)} cannot be built:</b> no build exists of <span class="mono">${esc(g.blocking.join(", "))}</span>. Untick it, or change the version the project requires.</div>`
+      : `<div class="hint" style="margin-bottom:8px">${esc(g.target)}: <span class="mono">${esc(g.source_only.join(", "))}</span> must be compiled from source (no ready-made build), which may fail.</div>`).join("");
+  };
+  draw();
+  $("#stage-form")?.addEventListener("change", draw);
 }
 function stageActs(r) {
   if (!r) return `<span class="hint">Run the pipeline once to enable per-stage runs.</span>`;
   if (S.data.active) return `<span class="hint">A run is in progress…</span>`;
-  return `<button class="btn sm" data-mode="only" title="Run just this stage again on run #${r.number}">↻ Run this stage</button>
+  const bs = r.stages.build, blocked = bs?.status === "failed" ? bs.detail?.blocked || [] : [];
+  const keys = blocked.map((g) => g.key), names = blocked.map((g) => g.target).join(" / ");
+  return (blocked.length ? `<div class="blocked-box"><b>Incompatible target${blocked.length > 1 ? "s" : ""}</b>
+      ${blocked.map((g) => `<div>${esc(g.target)}: no build exists of <span class="mono">${esc(g.blocking.join(", "))}</span></div>`).join("")}
+      <div class="hint">Continue without ${esc(names)}, or change the version the project requires and run again.</div>
+      <div class="row" style="margin-top:8px"><button class="btn sm" data-drop="${esc(keys.join(","))}">Continue without ${esc(names)}</button></div></div>` : "") + `<button class="btn sm" data-mode="only" title="Run just this stage again on run #${r.number}">↻ Run this stage</button>
     <button class="btn ghost sm" data-mode="from" title="Re-run this stage and every stage after it">⏭ Re-run from here</button>
     <span class="hint">Uses the options as saved now.</span>`;
 }

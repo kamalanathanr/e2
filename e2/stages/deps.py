@@ -289,6 +289,30 @@ def changes(ws: Path, sha: str, prev: str | None) -> dict:
             "commits": commits, "files": files[:200], "file_count": len(files)}
 
 
+# selected target -> (wheel label from WHEEL_TARGETS, name shown to people)
+TARGET_WHEELS = {"mac_arm64": ("mac arm64", "macOS Apple silicon"), "mac_x86_64": ("mac Intel", "macOS Intel"),
+                 "windows": ("windows", "Windows")}
+
+
+def target_gaps(ws: Path, pcfg: dict | None = None) -> list[dict]:
+    """Python libraries that have no ready-made build for a target (from uv.lock). With pcfg, only the selected targets.
+    blocking: no build at all, the target cannot be packaged. source_only: must be compiled, which often fails."""
+    if not (ws / "uv.lock").exists():
+        return []
+    deps = [d for d in _python(ws) if d.get("missing")]
+    out = []
+    for k, (label, name) in TARGET_WHEELS.items():
+        if pcfg is not None:
+            on = pcfg.get("mac") and pcfg.get(k, True) if k.startswith("mac_") else pcfg.get(k)
+            if not on:
+                continue
+        block = [f"{d['name']} {d['version']}" for d in deps if label in d["missing"]]
+        src = [f"{d['name']} {d['version']}" for d in deps if f"{label} (source build only)" in d["missing"]]
+        if block or src:
+            out.append({"key": k, "target": name, "blocking": block, "source_only": src})
+    return out
+
+
 def analyze(ws: Path, tool: str | None) -> dict:
     deps = dependencies(ws, tool)
     return {"services": services(ws), "tool": tool, "dependencies": deps[:200], "total": len(deps), "total_size": sum(d["size"] or 0 for d in deps),

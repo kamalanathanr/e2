@@ -113,7 +113,7 @@ async def _run(pid: str, rid: str, resume: bool, only: str | None = None) -> Non
                     raise
                 except Exception as e:  # noqa: BLE001 - any failure fails the stage
                     ctx.log(key, f"ERROR: {e}")
-                    st.update(status="failed", finished=store.now(), summary=str(e)[:300])
+                    st.update(status="failed", finished=store.now(), summary=str(e)[:300], detail=getattr(e, "detail", {}))
                     r.update(status="failed", finished=store.now())
                     store.save_run(r)
                     store.event(pid, rid, key, "failed", error=str(e)[:500])

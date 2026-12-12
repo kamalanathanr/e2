@@ -177,6 +177,31 @@ async def run_stage(pid: str, rid: str, stage: str, b: dict = Body(default={})):
     return {"ok": True}
 
 
+@app.post("/api/projects/{pid}/runs/{rid}/drop-targets")
+async def drop_targets(pid: str, rid: str, b: dict = Body(...)):
+    """Untick targets that cannot be built (saved for later runs too), then continue the run from Build & Dependencies."""
+    keys = [k for k in b.get("keys", []) if k in store.DEFAULT_CONFIG["platform"]]
+    if not keys:
+        raise HTTPException(400, "No targets given")
+    p = _project(pid)
+    pc = {k: False for k in keys}
+    if not any(p["config"]["platform"].get(k, True) for k in ("mac_arm64", "mac_x86_64") if k not in keys) and any(k.startswith("mac_") for k in keys):
+        pc["mac"] = False  # no chip left: macOS as a whole is off
+    store.update_project(pid, config={"platform": pc})
+    store.log(pid, rid, "build", f"── continuing without {', '.join(keys)} ──")
+    return await run_stage(pid, rid, "build", {"mode": "from"})
+
+
+@app.get("/api/projects/{pid}/compat")
+async def compat(pid: str):
+    """Native libraries with no build for a desktop target, for the Target Platform page."""
+    from .stages import deps
+    ws = store.workspace(pid)
+    if not ws.exists():
+        return {"gaps": []}
+    return {"gaps": await asyncio.to_thread(deps.target_gaps, ws)}
+
+
 @app.get("/api/projects/{pid}/runs/{rid}/artifacts")
 def list_artifacts(pid: str, rid: str):
     _run(pid, rid)

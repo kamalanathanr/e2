@@ -196,3 +196,5 @@ tr.sel td { background: var(--accent-soft); } tr.clk { cursor: pointer; }
 .hint.err { color: var(--crit); }
 .icon-btn { padding: 4px 7px; line-height: 0; }
 .icon-btn.copied { color: var(--accent); border-color: var(--accent); }
+
+.blocked-box { border: 1px solid var(--crit); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; font-size: 13px; background: rgba(239, 68, 68, .08); }
