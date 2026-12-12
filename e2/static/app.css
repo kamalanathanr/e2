@@ -145,6 +145,7 @@ tr.sel td { background: var(--accent-soft); } tr.clk { cursor: pointer; }
 /* build analysis */
 .dep-t { width: 100%; font-size: 12px; } .dep-t td, .dep-t th { padding: 5px 6px; }
 .dep-bar { height: 5px; border-radius: 3px; background: var(--accent); min-width: 2px; }
+.ptag.miss { background: rgba(239, 68, 68, .15); color: #f87171; }
 .ptag { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 8px; margin-right: 3px; background: var(--accent-soft); color: var(--accent); }
 .hit { font: 11px/1.5 var(--mono); padding: 3px 0; border-bottom: 1px solid var(--border-soft); overflow-wrap: anywhere; }
 .hit .f { color: var(--accent); }

@@ -30,6 +30,42 @@ def _norm(n: str) -> str:
     return re.sub(r"[-_.]+", "-", n).lower()
 
 
+WHEEL_TARGETS = [  # (label, test on a wheel's platform tag)
+    ("mac arm64", lambda t: "macosx" in t and ("arm64" in t or "universal2" in t)),
+    ("mac Intel", lambda t: "macosx" in t and ("x86_64" in t or "universal2" in t or "intel" in t)),
+    ("windows", lambda t: t.startswith("win")),
+    ("linux", lambda t: "linux" in t),
+]
+
+
+def _locked_wheels(ws: Path) -> dict[str, tuple[list[str], bool]]:
+    """From uv.lock: each package's published wheel platform tags for the locked version, and whether it has an sdist."""
+    lock = ws / "uv.lock"
+    if not lock.exists():
+        return {}
+    import tomllib
+    try:
+        data = tomllib.loads(lock.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    out = {}
+    for pkg in data.get("package", []):
+        tags = [w["url"].rsplit("/", 1)[-1][:-4].split("-")[-1] for w in pkg.get("wheels", []) if w.get("url")]
+        out[_norm(pkg.get("name", ""))] = (tags, bool(pkg.get("sdist")))
+    return out
+
+
+def _coverage(tags: list[str], sdist: bool) -> tuple[list[str], list[str]]:
+    """Which desktop targets have a ready-made wheel, and which do not (pure-Python wheels cover everything)."""
+    if not tags or any(t == "any" for t in tags):
+        return [], []
+    have = [lbl for lbl, ok in WHEEL_TARGETS if any(ok(x) for t in tags for x in t.split("."))]
+    oses = {h.split()[0] for h in have}
+    # a library built for one OS only (e.g. pyobjc for macOS) is meant for that OS: only chip gaps count then
+    miss = [lbl for lbl, _ in WHEEL_TARGETS if lbl not in have and (len(oses) > 1 or lbl.split()[0] in oses)]
+    return have, ([f"{m} (source build only)" for m in miss] if sdist else miss)
+
+
 def _python(ws: Path) -> list[dict]:
     declared: set[str] = set()
     req = ws / "requirements.txt"
@@ -45,6 +81,7 @@ def _python(ws: Path) -> list[dict]:
             for m in re.findall(r"[\"']([A-Za-z0-9][A-Za-z0-9._-]*)", blk):
                 declared.add(_norm(m))
     out = []
+    locked = _locked_wheels(ws)
     sps = tech.site_packages(ws / ".e2venv") + tech.site_packages(ws / ".venv")
     for sp in sps[:1]:
         for di in sp.glob("*.dist-info"):
@@ -64,8 +101,15 @@ def _python(ws: Path) -> list[dict]:
                 tags = " ".join(re.findall(r"Tag:\s*(\S+)", w.read_text(errors="ignore")))
                 if not tags.endswith("-any") and "-any " not in tags + " ":
                     plats = _words(tags) or ["native"]
+                    chip = next((c for c in ("universal2", "arm64", "aarch64", "x86_64", "amd64") if c in tags), "")
+                    if chip:
+                        plats = [f"{p} {chip}" if p in ("mac", "linux", "windows") else p for p in plats]
+            have, miss = _coverage(*locked.get(_norm(name), ([], False))) if plats else ([], [])
+            note = "native wheel" if plats else ""
+            if have:
+                note = "wheels for: " + ", ".join(have)
             out.append({"name": name, "version": ver, "size": size, "direct": _norm(name) in declared,
-                        "platforms": plats, "note": "native wheel" if plats else ""})
+                        "platforms": plats, "missing": miss, "note": note})
     if not out:
         out = [{"name": n, "version": "", "size": None, "direct": True, "platforms": [], "note": "not installed yet"} for n in sorted(declared)]
     return out
@@ -248,4 +292,5 @@ def changes(ws: Path, sha: str, prev: str | None) -> dict:
 def analyze(ws: Path, tool: str | None) -> dict:
     deps = dependencies(ws, tool)
     return {"services": services(ws), "tool": tool, "dependencies": deps[:200], "total": len(deps), "total_size": sum(d["size"] or 0 for d in deps),
-            "os_specific": [d["name"] for d in deps if d["platforms"]][:50], "code": scan_code(ws)}
+            "os_specific": [d["name"] for d in deps if d["platforms"]][:50],
+            "missing_builds": [{"name": d["name"], "version": d["version"], "missing": d["missing"]} for d in deps if d.get("missing")], "code": scan_code(ws)}
