@@ -37,7 +37,9 @@ const SCHEMA = {
   ],
   platform: [
     { group: "Desktop" },
-    { k: "mac", label: "macOS", type: "check", sub: ".app / .dmg / .pkg" },
+    { k: "mac", label: "macOS", type: "check", sub: ".app / .dmg / .pkg · one build per chip" },
+    { k: "mac_arm64", in: "mac", label: "Apple silicon (M1 and later, arm64)", type: "check" },
+    { k: "mac_x86_64", in: "mac", label: "Intel (x86_64)", type: "check", hint: "Each ticked chip gets its own .dmg. Intel builds on an Apple silicon Mac run under Rosetta 2 and need uv." },
     { k: "windows", label: "Windows", type: "check", sub: ".exe / .msi" },
     { k: "linux", label: "Linux", type: "check", sub: "binary / .deb / AppImage" },
     { group: "Mobile" },
@@ -97,6 +99,7 @@ function formHTML(key, cfg, prefix = "f") {
       h += `<div class="check-box ${v ? "on" : ""}"><label class="check"><input type="checkbox" id="${id}" data-k="${f.k}" ${v ? "checked" : ""}><span>${esc(f.label)}<small>${esc(f.sub || "")}</small></span></label>`;
       kids.forEach((x) => {
         const xid = `${prefix}-${key}-${x.k}`;
+        if (x.type === "check") { h += `<div class="check-sub" ${v ? "" : "hidden"}><label class="check"><input type="checkbox" id="${xid}" data-k="${x.k}" ${cfg[x.k] ? "checked" : ""}><span>${esc(x.label)}</span></label>${x.hint ? `<div class="hint">${esc(x.hint)}</div>` : ""}</div>`; return; }
         h += `<div class="check-sub" ${v ? "" : "hidden"}><label class="form-label" for="${xid}">${esc(x.label)}</label><input class="form-input mono" id="${xid}" data-k="${x.k}" value="${esc(cfg[x.k] ?? "")}" placeholder="${esc(x.ph || "")}">${x.hint ? `<div class="hint">${esc(x.hint)}</div>` : ""}</div>`;
       });
       h += `</div>`; continue;

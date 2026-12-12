@@ -13,7 +13,13 @@ from . import build, manifest, tech
 
 TARGETS = ["mac", "windows", "linux", "ios", "android", "tv_android", "tv_ios"]
 DESKTOP = {"mac", "windows", "linux"}
+MAC_ARCHS = {"arm64": "Apple silicon", "x86_64": "Intel"}  # one macOS build (and .dmg) per ticked chip
 TV = {"tv_android": "android", "tv_ios": "ios"}  # TV target -> the mobile platform whose code it builds from
+
+
+def mac_archs(cfg: dict) -> list[str]:
+    """The chips to build macOS apps for; projects saved before the choice existed get both."""
+    return [a for a in MAC_ARCHS if cfg.get(f"mac_{a}", True)] or [tech.MAC_ARCH]
 
 
 def leanback_check(ctx, key, d: Path) -> None:
@@ -189,25 +195,42 @@ async def _go(ctx, key, ws, t, out):
     goos = {"mac": "darwin", "windows": "windows", "linux": "linux"}.get(t)
     if not goos:
         raise Unsupported("Go mobile builds need gomobile; not set up")
-    arch = tech.ARCH if t == tech.HOST else "amd64"
-    tmp = out / "_bin"
-    tmp.mkdir(exist_ok=True)
-    await ctx.sh(key, "go", "build", "-trimpath", "-ldflags", f"-X main.version={ctx.run['version']}", "-o", f"{tmp}/", "./...",
-                 cwd=ws, env={"GOOS": goos, "GOARCH": arch, "CGO_ENABLED": "0"})
-    bins = [p for p in tmp.iterdir() if p.is_file()]
-    if not bins:
-        shutil.rmtree(tmp)
-        raise RuntimeError("no main package found (nothing to run)")
+    archs = ([{"arm64": "arm64", "x86_64": "amd64"}[a] for a in mac_archs(ctx.config["platform"])] if t == "mac"
+             else [tech.ARCH if t == tech.HOST else "amd64"])
     files = []
-    for b in bins:
-        dst = out / f"{b.stem}-{ctx.run['version']}-{goos}-{arch}{b.suffix}"
-        b.rename(dst)
-        files.append(dst)
-    shutil.rmtree(tmp)
+    for arch in archs:
+        tmp = out / "_bin"
+        tmp.mkdir(exist_ok=True)
+        await ctx.sh(key, "go", "build", "-trimpath", "-ldflags", f"-X main.version={ctx.run['version']}", "-o", f"{tmp}/", "./...",
+                     cwd=ws, env={"GOOS": goos, "GOARCH": arch, "CGO_ENABLED": "0"})
+        bins = [p for p in tmp.iterdir() if p.is_file()]
+        if not bins:
+            shutil.rmtree(tmp)
+            raise RuntimeError("no main package found (nothing to run)")
+        for b in bins:
+            dst = out / f"{b.stem}-{ctx.run['version']}-{goos}-{arch}{b.suffix}"
+            b.rename(dst)
+            files.append(dst)
+        shutil.rmtree(tmp)
     return files
 
 
 async def _rust(ctx, key, ws, t, out):
+    if t == "mac":
+        if tech.HOST != "mac":
+            raise Unsupported("macOS Rust builds need a Mac")
+        files = []
+        for a in mac_archs(ctx.config["platform"]):
+            triple = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}[a]
+            if a != tech.MAC_ARCH:
+                installed = await ctx.sh(key, "rustup", "target", "list", "--installed", quiet=True, check=False) if tech.has("rustup") else ""
+                if triple not in installed:
+                    raise Unsupported(f"Rust target {triple} not installed (rustup target add {triple})")
+            await ctx.sh(key, "cargo", "build", "--release", "--target", triple, cwd=ws)
+            rel = ws / "target" / triple / "release"
+            for b in [p for p in rel.glob("*") if p.is_file() and p.stat().st_mode & 0o111 and not p.suffix]:
+                files.append(Path(shutil.copy2(b, out / f"{b.stem}-{ctx.run['version']}-mac-{a}")))
+        return files
     if t == tech.HOST:
         bins = build.collect(ws, "rust")
     else:
@@ -228,15 +251,18 @@ async def _rust(ctx, key, ws, t, out):
 
 
 async def _dotnet(ctx, key, ws, t, out):
-    rid = {"mac": f"osx-{'arm64' if tech.ARCH == 'arm64' else 'x64'}", "windows": "win-x64", "linux": "linux-x64"}.get(t)
-    if not rid:
+    rids = ([{"arm64": "osx-arm64", "x86_64": "osx-x64"}[a] for a in mac_archs(ctx.config["platform"])] if t == "mac"
+            else [{"windows": "win-x64", "linux": "linux-x64"}.get(t)])
+    if not rids[0]:
         raise Unsupported(".NET mobile (MAUI) builds are not set up")
-    pub = out / "_pub"
-    await ctx.sh(key, "dotnet", "publish", "-c", "Release", "-r", rid, "--self-contained", "false",
-                 f"-p:Version={ctx.run['version']}", "-o", pub, cwd=ws)
-    z = _zip(pub, out / f"{_name(ctx)}-{rid}.zip", arcroot=_name(ctx))
-    shutil.rmtree(pub)
-    return [z]
+    files = []
+    for rid in rids:
+        pub = out / "_pub"
+        await ctx.sh(key, "dotnet", "publish", "-c", "Release", "-r", rid, "--self-contained", "false",
+                     f"-p:Version={ctx.run['version']}", "-o", pub, cwd=ws)
+        files.append(_zip(pub, out / f"{_name(ctx)}-{rid}.zip", arcroot=_name(ctx)))
+        shutil.rmtree(pub)
+    return files
 
 
 async def _flutter(ctx, key, ws, t, out):
@@ -249,6 +275,7 @@ async def _flutter(ctx, key, ws, t, out):
     if t == "mac":
         await ctx.sh(key, "flutter", "build", "macos", "--release", *ver, cwd=ws)
         apps = list((ws / "build/macos/Build/Products/Release").glob("*.app"))
+        ctx.log(key, "  note: Flutter builds one universal macOS app (runs on Apple silicon and Intel)")
         return [_zip(a, out / f"{_name(ctx)}-macos.zip") for a in apps]
     if t == "ios":
         await ctx.sh(key, "flutter", "build", "ios", "--release", "--no-codesign", *ver, cwd=ws)
@@ -309,7 +336,12 @@ async def _python_app(ctx, key, ws, t, out):
     from .. import store
     from . import pyapp
     app = (ctx.config["platform"].get("app_name") or "").strip() or (store.project(ctx.pid) or {}).get("name") or ctx.pid.title()
-    return await (pyapp.build_mac if t == "mac" else pyapp.build_windows)(ctx, key, ws, out, app)
+    if t == "mac":
+        files = []
+        for a in mac_archs(ctx.config["platform"]):
+            files += await pyapp.build_mac(ctx, key, ws, out, app, a)
+        return files
+    return await pyapp.build_windows(ctx, key, ws, out, app)
 
 
 # ── projects with a packaging.yml ──
@@ -361,7 +393,10 @@ async def _m_pyinstaller(ctx, key, ws, src, m, name, tgt, out):
         raise ValueError(f"target '{name}': builder pyinstaller needs spec: <path to .spec>")
     app = _app_name(ctx, m)
     if tgt["platform"] == "mac":
-        return await pyapp.build_mac_spec(ctx, key, ws, src, out, app, tgt, manifest.excludes(m, tgt))
+        files = []
+        for a in mac_archs(ctx.config["platform"]):
+            files += await pyapp.build_mac_spec(ctx, key, ws, src, out, app, tgt, manifest.excludes(m, tgt), a)
+        return files
     if tgt["platform"] == "windows":
         if tech.WIN:
             return await pyapp.build_windows_spec(ctx, key, ws, src, out, app, tgt, manifest.excludes(m, tgt))

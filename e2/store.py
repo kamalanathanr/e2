@@ -34,7 +34,7 @@ DEFAULT_CONFIG = {
     "source": {"type": "git", "url": "", "branch": "main", "commit": "", "local_path": "",
                "trigger": "manual", "poll_seconds": 60},
     "build": {"technology": "auto", "command": ""},
-    "platform": {"mac": True, "windows": False, "linux": False, "ios": False, "android": False,
+    "platform": {"mac": True, "mac_arm64": True, "mac_x86_64": True, "windows": False, "linux": False, "ios": False, "android": False,
                  "tv_android": False, "tv_ios": False,
                  "readme": True, "readme_path": "README.md", "release_notes": True, "release_notes_path": "RELEASE_NOTES.md",
                  "icon": False, "icon_path": "icon.png",

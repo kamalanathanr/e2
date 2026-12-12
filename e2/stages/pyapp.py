@@ -6,6 +6,7 @@ Windows built here with PyInstaller when E2 itself runs on Windows; otherwise on
         (release files don't count against the small Actions storage quota) and downloaded back here.
 """
 import asyncio
+import os
 import json
 import re
 import shutil
@@ -124,49 +125,90 @@ def pyinstaller_args(ws: Path, app: str, windowed: bool = True) -> list[str]:
 
 
 # ── macOS, built on this Mac ──
-async def build_mac(ctx, key, ws: Path, out: Path, app: str) -> list[Path]:
+async def build_mac(ctx, key, ws: Path, out: Path, app: str, arch: str) -> list[Path]:
     if tech.HOST != "mac":
         raise RuntimeError("macOS apps can only be built on a Mac")
-    env = await _pyinstaller_setup(ctx, key, ws)
-    b = ws / ".e2build" / "pyapp"
+    ctx.log(key, f"  ── {CHIP[arch]} ({arch}) ──")
+    env, py = await _mac_env(ctx, key, ws, arch)
+    b = ws / ".e2build" / f"pyapp-{arch}"
     shutil.rmtree(b, ignore_errors=True)
     b.mkdir(parents=True)
     (b / "launch.py").write_text(launcher(ws, ctx.config["platform"], app))
     icon = icon_source(ws, ctx.config["platform"])
     icon_args = ["--icon", await mac_icns(ctx, key, icon, b / "icon")] if icon else []
     ctx.log(key, "  bundling Python + all dependencies (large ML libraries make this take a few minutes)")
-    await ctx.sh(key, "python", "-m", "PyInstaller", *pyinstaller_args(ws, app), "--distpath", b / "dist", "--workpath", b / "work",
+    await ctx.sh(key, *py, "-m", "PyInstaller", *pyinstaller_args(ws, app), "--distpath", b / "dist", "--workpath", b / "work",
                  "--specpath", b, *icon_args, "--osx-bundle-identifier", f"local.e2.{package_name(ws)}", b / "launch.py", cwd=ws, env=env)
     bundle = b / "dist" / f"{app}.app"
     if not bundle.exists():
         raise RuntimeError("PyInstaller did not produce an .app")
-    return [await _dmg(ctx, key, bundle, b, out, app)]
+    return [await _dmg(ctx, key, bundle, b, out, app, arch)]
 
 
-async def _dmg(ctx, key, bundle: Path, b: Path, out: Path, app: str) -> Path:
-    dmg = out / f"{app}-{ctx.run['version']}.dmg"
+CHIP = {"arm64": "Apple silicon", "x86_64": "Intel"}
+DMG_TAG = {"arm64": "apple-silicon", "x86_64": "intel"}
+
+
+async def _mac_env(ctx, key, ws: Path, arch: str, *extra: str) -> tuple[dict, list[str]]:
+    """PyInstaller bundles the Python it runs under, so each chip needs a Python built for it.
+    This Mac's own chip uses the project's environment; the other one gets its own venv (Intel runs under Rosetta 2)."""
+    if arch == tech.MAC_ARCH:
+        return await _pyinstaller_setup(ctx, key, ws, *extra), ["python"]
+    if arch == "arm64":
+        raise RuntimeError("Apple silicon apps can only be built on an Apple silicon Mac")
+    import subprocess
+    if subprocess.run(["arch", "-x86_64", "/usr/bin/true"], capture_output=True).returncode != 0:
+        raise RuntimeError("Intel builds need Rosetta 2: softwareupdate --install-rosetta --agree-to-license")
+    if not tech.has("uv"):
+        raise RuntimeError("Intel builds on an Apple silicon Mac need uv (it installs an Intel Python): brew install uv")
+    native = tech.py_env(ws)
+    ver = (await ctx.sh(key, "python", "-c", "import sys; print('%d.%d' % sys.version_info[:2])", cwd=ws, env=native, quiet=True)).strip().splitlines()[-1]
+    venv = ws / ".e2build" / "venv-x86_64"
+    py = venv / "bin" / "python"
+    ctx.log(key, f"  Intel Python {ver} environment (dependencies installed as x86_64 wheels)")
+    if not py.exists():
+        await ctx.sh(key, "uv", "venv", "-q", venv, "--python", f"cpython-{ver}-macos-x86_64-none", cwd=ws)
+    reqs = []
+    if tech.py_mode(ws) == "uv":
+        req = ws / ".e2build" / "requirements-x86_64.txt"
+        await ctx.sh(key, "uv", "export", "-q", "--frozen", "--no-hashes", "--all-groups", "--format", "requirements-txt", "-o", req, cwd=ws)
+        reqs = ["-r", req]
+    elif (ws / "requirements.txt").exists():
+        reqs = ["-r", ws / "requirements.txt"]
+    if not reqs and ((ws / "pyproject.toml").exists() or (ws / "setup.py").exists()):
+        reqs = ["."]
+    await ctx.sh(key, "uv", "pip", "install", "-q", "--python", py, *reqs, "pyinstaller", *extra, cwd=ws)
+    env = {"VIRTUAL_ENV": str(venv), "PATH": f"{venv / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}", "E2_MAC_ARCH": arch}
+    return env, ["arch", "-x86_64", str(py)]
+
+
+async def _dmg(ctx, key, bundle: Path, b: Path, out: Path, app: str, arch: str) -> Path:
+    dmg = out / f"{app}-{ctx.run['version']}-{DMG_TAG[arch]}.dmg"
     ctx.log(key, "  creating the disk image")
     stage = b / "dmg"
     shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir()
     shutil.move(str(bundle), stage / bundle.name)
     (stage / "Applications").symlink_to("/Applications")  # drag-to-install
-    await ctx.sh(key, "hdiutil", "create", "-volname", f"{app} {ctx.run['version']}", "-srcfolder", stage, "-ov", "-format", "UDZO", dmg)
+    await ctx.sh(key, "hdiutil", "create", "-volname", f"{app} {ctx.run['version']} ({CHIP[arch]})", "-srcfolder", stage, "-ov", "-format", "UDZO", dmg)
     return dmg
 
 
 # ── packaging.yml targets: the project's own .spec, run in a copy without the excluded files ──
-async def _spec_build(ctx, key, ws: Path, src: Path, app: str, tgt: dict, patterns: list[str], *extra: str) -> Path:
+async def _spec_build(ctx, key, ws: Path, src: Path, app: str, tgt: dict, patterns: list[str], *extra: str, arch: str = "") -> Path:
     from . import manifest
     spec = src / tgt["spec"]
     if not spec.is_file():
         raise RuntimeError(f"spec not found: {tgt['spec']}")
-    env = await _pyinstaller_setup(ctx, key, ws, "pyyaml", *extra)
-    b = src / ".e2build" / "pyapp"
+    if arch:
+        env, py = await _mac_env(ctx, key, ws, arch, "pyyaml", *extra)
+    else:
+        env, py = await _pyinstaller_setup(ctx, key, ws, "pyyaml", *extra), ["python"]
+    b = src / ".e2build" / (f"pyapp-{arch}" if arch else "pyapp")
     shutil.rmtree(b, ignore_errors=True)
     b.mkdir(parents=True)
     ctx.log(key, f"  PyInstaller with {tgt['spec']} (large ML libraries make this take a few minutes)")
-    await ctx.sh(key, "python", "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", b / "dist", "--workpath", b / "work",
+    await ctx.sh(key, *py, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", b / "dist", "--workpath", b / "work",
                  spec, cwd=src, env=env)
     built = b / "dist" / (f"{app}.app" if tech.HOST == "mac" else app)
     if not built.exists():
@@ -178,14 +220,15 @@ async def _spec_build(ctx, key, ws: Path, src: Path, app: str, tgt: dict, patter
     return built
 
 
-async def build_mac_spec(ctx, key, ws: Path, src: Path, out: Path, app: str, tgt: dict, patterns: list[str]) -> list[Path]:
+async def build_mac_spec(ctx, key, ws: Path, src: Path, out: Path, app: str, tgt: dict, patterns: list[str], arch: str) -> list[Path]:
     if tech.HOST != "mac":
         raise RuntimeError("macOS apps can only be built on a Mac")
-    bundle = await _spec_build(ctx, key, ws, src, app, tgt, patterns)
+    ctx.log(key, f"  ── {CHIP[arch]} ({arch}) ──")
+    bundle = await _spec_build(ctx, key, ws, src, app, tgt, patterns, arch=arch)
     if tgt.get("output", "dmg") != "dmg":
         from .platform import _zip
-        return [_zip(bundle, out / f"{app}-{ctx.run['version']}-mac.zip")]
-    return [await _dmg(ctx, key, bundle, bundle.parent.parent, out, app)]
+        return [_zip(bundle, out / f"{app}-{ctx.run['version']}-mac-{DMG_TAG[arch]}.zip")]
+    return [await _dmg(ctx, key, bundle, bundle.parent.parent, out, app, arch)]
 
 
 async def build_windows_spec(ctx, key, ws: Path, src: Path, out: Path, app: str, tgt: dict, patterns: list[str]) -> list[Path]:

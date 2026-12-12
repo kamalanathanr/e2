@@ -17,6 +17,7 @@ HOST = {"Darwin": "mac", "Windows": "windows", "Linux": "linux"}.get(_platform.s
 WIN = HOST == "windows"
 VENV_BIN = "Scripts" if WIN else "bin"  # where a venv keeps python / pip
 PY = "python" if WIN else "python3"  # Windows installs python.exe (and the py launcher), not python3
+MAC_ARCH = "arm64" if _platform.machine().lower() in ("arm64", "aarch64") else "x86_64"  # Apple's name for this chip
 ARCH = "arm64" if _platform.machine().lower() in ("arm64", "aarch64") else "amd64"
 
 
